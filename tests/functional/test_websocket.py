@@ -46,7 +46,7 @@ async def _send_message(
 def authenticated_identity(mockserver, jwt_keypair, access_token):
     _, _, jwks = jwt_keypair
 
-    @mockserver.json_handler("/auth/v0/.well-known/jwks.json")
+    @mockserver.json_handler("/.well-known/jwks.json")
     def jwks_handler(_request):
         return jwks
 
@@ -505,7 +505,7 @@ async def test_rejects_expired_token(
 ):
     _, _, jwks = jwt_keypair
 
-    @mockserver.json_handler("/auth/v0/.well-known/jwks.json")
+    @mockserver.json_handler("/.well-known/jwks.json")
     def jwks_handler(_request):
         return jwks
 

@@ -24,7 +24,7 @@ def userver_config_auth_jwks(mockserver_info):
     def patch_config(config_yaml, _config_vars):
         components = config_yaml["components_manager"]["components"]
         components["chat-jwks-verifier"]["jwks-url"] = mockserver_info.url(
-            "/auth/v0/.well-known/jwks.json"
+            "/.well-known/jwks.json"
         )
 
     return patch_config
