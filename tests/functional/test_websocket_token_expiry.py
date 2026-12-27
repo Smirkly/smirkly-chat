@@ -12,7 +12,7 @@ from websockets.frames import Frame, OP_CONT, OP_TEXT
 def expiring_identity(websocket_client, mockserver, jwt_keypair, access_token):
     _, _, jwks = jwt_keypair
 
-    @mockserver.json_handler("/auth/v0/.well-known/jwks.json")
+    @mockserver.json_handler("/.well-known/jwks.json")
     def jwks_handler(_request):
         return jwks
 
