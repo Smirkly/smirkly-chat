@@ -610,6 +610,7 @@ async def test_rejects_revoked_access(
 
 
 async def test_access_cutoff(
+    monitor_client,
     websocket_client,
     authenticated_identity,
     access_token,
@@ -687,6 +688,9 @@ async def test_access_cutoff(
             release.set()
 
         assert revoked.close_code == 4401
+        elapsed = await monitor_client.single_metric("chat.auth.revocation-upper-bound-seconds")
+        assert elapsed.labels == {}
+        assert elapsed.value.count() >= 1
         event = json.loads(await asyncio.wait_for(active.recv(), timeout=2))
         assert event["type"] == "message.new"
         assert event["payload"] == created["payload"]
@@ -765,3 +769,32 @@ async def test_handshake_requires_positive_auth_status(
             pass
     assert error.value.status_code == 503
     assert not redirected
+
+
+async def test_jwks_refresh_failure_has_bounded_metrics(
+    websocket_client, mockserver, monitor_client, jwt_keypair, auth_status
+):
+    import jwt
+
+    @mockserver.handler("/.well-known/jwks.json")
+    def unavailable(_request):
+        return mockserver.make_response(status=503)
+
+    name = "chat.auth.jwks-refresh-errors.total"
+    before = await monitor_client.single_metric(name)
+    private, _, _ = jwt_keypair
+    token = jwt.encode(
+        {"exp": int(time.time()) + 300},
+        private,
+        algorithm="RS256",
+        headers={"kid": str(uuid.uuid4())},
+    )
+    with pytest.raises(websockets.exceptions.InvalidStatusCode) as error:
+        async with websocket_client.get(
+            "chat/v0/ws", extra_headers={"Authorization": f"Bearer {token}"}
+        ):
+            pass
+    assert error.value.status_code == 503
+    after = await monitor_client.single_metric(name)
+    assert after.labels == {}
+    assert after.value == before.value + 1
