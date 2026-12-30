@@ -10,6 +10,7 @@ using namespace std::chrono_literals;
 constexpr auto kRecheckAfter = 20s;
 constexpr auto kMaxAge = 30s;
 constexpr auto kRequestTimeout = 2s;
+constexpr auto kRetryDelay = 1s;
 }  // namespace
 
 ChatAccess::ChatAccess(AccessTokenClaims claims, std::string authorization)
@@ -27,6 +28,7 @@ ChatAccess::Status ChatAccess::Check(userver::clients::http::Client& client,
                                      const std::string& url) {
   if (Expired()) return Status::kExpired;
   const auto started = Clock::now();
+  if (started < retry_after_) return Status::kUnavailable;
   if (confirmed_at_ && started < *confirmed_at_ + kRecheckAfter) {
     return Status::kAllowed;
   }
@@ -36,7 +38,14 @@ ChatAccess::Status ChatAccess::Check(userver::clients::http::Client& client,
   const auto deadline = std::min({started + kRequestTimeout,
                                   confirmed_at_.value_or(started) + kMaxAge,
                                   token_deadline_.GetTimePoint()});
-  if (deadline <= started) return Status::kUnavailable;
+  // Once suspended there is no previous grant left to renew. A new
+  // check must still be possible after the old freshness limit passes.
+  const auto suspend = [this] {
+    confirmed_at_.reset();
+    retry_after_ = Clock::now() + kRetryDelay;
+    return Expired() ? Status::kExpired : Status::kUnavailable;
+  };
+  if (deadline <= started) return suspend();
 
   const auto timeout =
       std::chrono::ceil<std::chrono::milliseconds>(deadline - started);
@@ -49,7 +58,7 @@ ChatAccess::Status ChatAccess::Check(userver::clients::http::Client& client,
                               .timeout(timeout)
                               .perform();
     if (Expired()) return Status::kExpired;
-    if (Clock::now() >= deadline) return Status::kUnavailable;
+    if (Clock::now() >= deadline) return suspend();
     switch (response->status_code()) {
       case userver::http::StatusCode::kNoContent:
         confirmed_at_ = started;
@@ -57,10 +66,10 @@ ChatAccess::Status ChatAccess::Check(userver::clients::http::Client& client,
       case userver::http::StatusCode::kUnauthorized:
         return Status::kDenied;
       default:
-        return Status::kUnavailable;
+        return suspend();
     }
   } catch (const std::exception&) {
-    return Expired() ? Status::kExpired : Status::kUnavailable;
+    return suspend();
   }
 }
 

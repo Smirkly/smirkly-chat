@@ -1,6 +1,7 @@
 #include <chat/api/v0/websocket/chat_websocket_handler.hpp>
 
 #include <chrono>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -50,7 +51,19 @@ struct ConnectionRegistration final {
   std::string user_id;
   std::string connection_id;
 
-  ~ConnectionRegistration() { registry.Unregister(user_id, connection_id); }
+  application::delivery::ConnectionRegistry::MailboxPtr mailbox{};
+
+  void Suspend() {
+    if (!mailbox) return;
+    registry.Unregister(user_id, connection_id);
+    mailbox.reset();
+  }
+
+  void Resume() {
+    if (!mailbox) mailbox = registry.Register(user_id, connection_id);
+  }
+
+  ~ConnectionRegistration() { Suspend(); }
 };
 
 }  // namespace
@@ -127,36 +140,38 @@ void ChatWebsocketHandler::Handle(
   auto& access = context.GetUserData<ChatAccess>();
   const auto& claims = access.Claims();
   userver::engine::TaskWithResult<userver::websocket::Message> reader;
-  const auto authorized = [&] {
+  const auto connection_id =
+      boost::uuids::to_string(boost::uuids::random_generator{}());
+  ConnectionRegistration registration{connection_registry_, claims.user_id,
+                                      connection_id};
+  // Keep the transport alive during an outage, with no delivery mailbox
+  // until Auth grants access again. Only terminal outcomes close the socket.
+  const auto keep_open = [&] {
     if (userver::engine::current_task::ShouldCancel()) return false;
     const auto status = access.Check(http_client_, access_url_);
-    if (status == ChatAccess::Status::kAllowed) return true;
-
-    // Finish any blocked or partial frame read before closing the socket.
-    if (reader.IsValid()) reader.SyncCancel();
-    if (status == ChatAccess::Status::kExpired) {
-      websocket.Close(CloseStatus::kPolicyViolation);
-    } else if (status == ChatAccess::Status::kDenied) {
-      websocket.Close(kAccessRevoked);
-    } else {
-      websocket.Close(CloseStatus::kServerError);
+    if (status == ChatAccess::Status::kAllowed) {
+      registration.Resume();
+      return true;
     }
+    registration.Suspend();
+    if (status == ChatAccess::Status::kUnavailable) return true;
+
+    if (reader.IsValid()) reader.SyncCancel();
+    websocket.Close(status == ChatAccess::Status::kExpired
+                        ? CloseStatus::kPolicyViolation
+                        : kAccessRevoked);
     return false;
   };
 
-  if (!authorized()) return;
-  const auto connection_id =
-      boost::uuids::to_string(boost::uuids::random_generator{}());
-  const auto mailbox =
-      connection_registry_.Register(claims.user_id, connection_id);
-  [[maybe_unused]] const ConnectionRegistration registration{
-      connection_registry_, claims.user_id, connection_id};
-
-  websocket.SendText(ConnectedMessage(claims));
+  bool connected = false;
   const domain::UserId authenticated_user{
       userver::utils::BoostUuidFromString(claims.user_id)};
 
-  while (authorized()) {
+  while (keep_open()) {
+    if (registration.mailbox && !connected) {
+      websocket.SendText(ConnectedMessage(claims));
+      connected = true;
+    }
     if (!reader.IsValid()) {
       reader = userver::utils::Async("websocket-receive", [&websocket] {
         userver::websocket::Message incoming;
@@ -177,6 +192,7 @@ void ChatWebsocketHandler::Handle(
       }
 
       std::string response;
+      std::optional<std::string> request_id;
       if (!message.is_text) {
         response = websocket::protocol::EncodeError(
             {.code = "chat.unsupported_frame",
@@ -186,9 +202,12 @@ void ChatWebsocketHandler::Handle(
         try {
           const auto client_envelope =
               websocket::protocol::DecodeClientEnvelope(message.data);
-          if (!authorized()) return;
-          response = dispatcher_.Dispatch(client_envelope, authenticated_user,
-                                          connection_id);
+          request_id = client_envelope.request_id;
+          if (!keep_open()) return;
+          if (registration.mailbox) {
+            response = dispatcher_.Dispatch(client_envelope, authenticated_user,
+                                            connection_id);
+          }
         } catch (const websocket::protocol::InvalidEnvelope&) {
           response = websocket::protocol::EncodeError(
               {.code = "chat.invalid_event",
@@ -196,13 +215,20 @@ void ChatWebsocketHandler::Handle(
               std::nullopt);
         }
       }
-      if (!authorized()) return;
+      if (!keep_open()) return;
+      if (!registration.mailbox || response.empty()) {
+        response = websocket::protocol::EncodeError(
+            {.code = "chat.access_unavailable",
+             .message = "access check unavailable"},
+            request_id);
+      }
       websocket.SendText(response);
     }
 
     std::string event;
-    while (mailbox->TryPop(event)) {
-      if (!authorized()) return;
+    while (registration.mailbox && registration.mailbox->TryPop(event)) {
+      if (!keep_open()) return;
+      if (!registration.mailbox) break;
       websocket.SendText(event);
     }
   }

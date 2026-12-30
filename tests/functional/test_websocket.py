@@ -649,7 +649,12 @@ async def test_access_cutoff(
 
         async def late_success():
             checking.set()
-            await release.wait()
+            # userver testsuite can raise the HTTP timeout to 10 seconds.
+            # Return after the real 2s deadline, within the 30s cutoff.
+            try:
+                await asyncio.wait_for(release.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                pass
             return mockserver.make_response(status=204)
 
         auth_status[token] = 401
