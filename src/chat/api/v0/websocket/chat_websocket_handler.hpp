@@ -1,7 +1,9 @@
 #pragma once
 
+#include <string>
 #include <string_view>
 
+#include <userver/clients/http/client.hpp>
 #include <userver/server/handlers/websocket_handler.hpp>
 
 #include <chat/api/v0/websocket/websocket_dispatcher.hpp>
@@ -25,7 +27,11 @@ class ChatWebsocketHandler final
   void Handle(userver::websocket::WebSocketConnection& websocket,
               userver::server::request::RequestContext& context) const override;
 
+  static userver::yaml_config::Schema GetStaticConfigSchema();
+
  private:
+  userver::clients::http::Client& http_client_;
+  const std::string access_url_;
   const platform::auth::JwksVerifierComponent& verifier_;
   websocket::WebsocketDispatcher dispatcher_;
   application::delivery::ConnectionRegistry& connection_registry_;
