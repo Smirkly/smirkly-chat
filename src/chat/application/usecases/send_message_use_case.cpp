@@ -50,8 +50,7 @@ contracts::SendMessageResult SendMessageUseCase::Execute(
     throw errors::IdempotencyConflict("idempotency conflict");
   }
 
-  auto member_ids =
-      members_.ListUserIds(*transaction, command.conversation_id);
+  auto member_ids = members_.ListUserIds(*transaction, command.conversation_id);
   transaction->Commit();
 
   return contracts::SendMessageResult{
