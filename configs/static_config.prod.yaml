@@ -117,3 +117,4 @@ components_manager:
             method: GET
             task_processor: monitor-task-processor
             format: prometheus
+        testsuite-support: {}
