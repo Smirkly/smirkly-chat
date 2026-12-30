@@ -40,6 +40,7 @@ class FakeTransaction final : public ports::DbTransaction {
     committed_ = true;
     ++state_.commit_count;
   }
+
  private:
   TransactionState& state_;
   bool committed_{false};
@@ -88,15 +89,19 @@ contracts::SendMessageCommand MakeCommand(std::string text = "Hello") {
 }
 domain::Message MakeStoredMessage(
     const contracts::SendMessageCommand& command) {
-  return {MakeMessageId(), command.client_message_id, command.conversation_id,
-          command.author_id, command.text, MakeCreatedAt()};
+  return {MakeMessageId(),
+          command.client_message_id,
+          command.conversation_id,
+          command.author_id,
+          command.text,
+          MakeCreatedAt()};
 }
 domain::Message MakeStoredMessage(const contracts::SendMessageCommand& command,
                                   domain::ConversationId conversation_id,
                                   std::string text) {
-  return {MakeMessageId(), command.client_message_id,
-          std::move(conversation_id), command.author_id, std::move(text),
-          MakeCreatedAt()};
+  return {
+      MakeMessageId(),   command.client_message_id, std::move(conversation_id),
+      command.author_id, std::move(text),           MakeCreatedAt()};
 }
 
 class FakeConversationMemberRepository final
@@ -189,10 +194,9 @@ UTEST(SendMessageUseCase, RejectsNulByteWithoutStartingTransaction) {
 UTEST(SendMessageUseCase,
       RejectsTextAboveMaximumLengthWithoutStartingTransaction) {
   TestContext context;
-  EXPECT_THROW(
-      context.use_case.Execute(
-          MakeCommand(std::string(kMaximumTextSize + 1, 'a'))),
-      errors::MessageTooLong);
+  EXPECT_THROW(context.use_case.Execute(
+                   MakeCommand(std::string(kMaximumTextSize + 1, 'a'))),
+               errors::MessageTooLong);
   EXPECT_EQ(context.transactions.state.begin_count, 0);
   EXPECT_EQ(context.members.call_count, 0);
   EXPECT_EQ(context.messages.call_count, 0);
@@ -249,8 +253,8 @@ UTEST(SendMessageUseCase, ReturnsNewlyCreatedMessage) {
   TestContext context;
   const auto command = MakeCommand();
   const auto stored_message = MakeStoredMessage(command);
-  context.messages.next_result = ports::StoreMessageResult{
-      .message = stored_message, .was_created = true};
+  context.messages.next_result =
+      ports::StoreMessageResult{.message = stored_message, .was_created = true};
   const auto result = context.use_case.Execute(command);
   EXPECT_TRUE(result.was_created);
   EXPECT_EQ(result.message.GetId(), stored_message.GetId());
@@ -276,8 +280,8 @@ UTEST(SendMessageUseCase, RejectsRetryWithDifferentText) {
   TestContext context;
   const auto command = MakeCommand("current text");
   context.messages.next_result = ports::StoreMessageResult{
-      .message = MakeStoredMessage(command, command.conversation_id,
-                                   "previous text"),
+      .message =
+          MakeStoredMessage(command, command.conversation_id, "previous text"),
       .was_created = false};
   EXPECT_THROW(context.use_case.Execute(command), errors::IdempotencyConflict);
   EXPECT_EQ(context.transactions.state.commit_count, 0);
@@ -287,8 +291,8 @@ UTEST(SendMessageUseCase, RejectsRetryWithDifferentConversation) {
   TestContext context;
   const auto command = MakeCommand();
   context.messages.next_result = ports::StoreMessageResult{
-      .message = MakeStoredMessage(command, MakeOtherConversationId(),
-                                   command.text),
+      .message =
+          MakeStoredMessage(command, MakeOtherConversationId(), command.text),
       .was_created = false};
   EXPECT_THROW(context.use_case.Execute(command), errors::IdempotencyConflict);
   EXPECT_EQ(context.transactions.state.commit_count, 0);
@@ -296,8 +300,8 @@ UTEST(SendMessageUseCase, RejectsRetryWithDifferentConversation) {
 }
 UTEST(SendMessageUseCase, RollsBackWhenCreateOrGetThrows) {
   TestContext context;
-  context.messages.exception = std::make_exception_ptr(
-      std::runtime_error{"database unavailable"});
+  context.messages.exception =
+      std::make_exception_ptr(std::runtime_error{"database unavailable"});
   EXPECT_THROW(context.use_case.Execute(MakeCommand()), std::runtime_error);
   EXPECT_EQ(context.messages.call_count, 1);
   EXPECT_EQ(context.transactions.state.commit_count, 0);

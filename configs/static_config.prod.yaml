@@ -87,6 +87,8 @@ components_manager:
         chat-application:
             postgres-component: postgres-chat
         handler-chat-websocket:
+            access-url: $auth-access-url
+            access-url#fallback: http://smirkly-auth:8081/internal/v1/chat/access
             path: /chat/v0/ws
             method: GET
             task_processor: main-task-processor

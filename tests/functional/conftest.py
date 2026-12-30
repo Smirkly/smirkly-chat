@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import os
 
 import jwt
@@ -16,12 +17,15 @@ pytest_plugins = [
     "pytest_userver.plugins.redis",
 ]
 
-USERVER_CONFIG_HOOKS = ["userver_config_auth_jwks"]
+USERVER_CONFIG_HOOKS = ["userver_config_auth"]
 
 
 @pytest.fixture(scope="session")
-def userver_config_auth_jwks(mockserver_info):
-    def patch_config(config_yaml, _config_vars):
+def userver_config_auth(mockserver_info):
+    def patch_config(config_yaml, config_vars):
+        config_vars["auth-access-url"] = mockserver_info.url(
+            "/internal/v1/chat/access"
+        )
         components = config_yaml["components_manager"]["components"]
         components["chat-jwks-verifier"]["jwks-url"] = mockserver_info.url(
             "/.well-known/jwks.json"
@@ -98,7 +102,34 @@ def jwt_keypair():
 
 
 @pytest.fixture
-def access_token(jwt_keypair):
+def auth_status(mockserver, caplog):
+    # The websockets debug logger otherwise prints the JWT on failures.
+    caplog.set_level(logging.INFO, logger="websockets.client")
+    statuses = {}
+
+    @mockserver.handler("/internal/v1/chat/access")
+    async def check_access(request):
+        authorization = request.headers.get("Authorization", "")
+        if (
+            request.method != "POST"
+            or not authorization.startswith("Bearer ")
+            or "Cookie" in request.headers
+            or request.query
+            or request.get_data()
+        ):
+            return mockserver.make_response(status=400)
+        status = statuses.get(authorization[7:], 400)
+        if callable(status):
+            return await status()
+        return mockserver.make_response(
+            status=status, headers={"Cache-Control": "no-store"}
+        )
+
+    return statuses
+
+
+@pytest.fixture
+def access_token(jwt_keypair, auth_status):
     private_key, key_id, _ = jwt_keypair
 
     def make_token(user_id, session_id, **claims):
@@ -110,11 +141,13 @@ def access_token(jwt_keypair):
             "aud": "smirkly-api",
             **claims,
         }
-        return jwt.encode(
+        token = jwt.encode(
             payload,
             private_key,
             algorithm="RS256",
             headers={"kid": key_id},
         )
+        auth_status[token] = 204
+        return token
 
     return make_token
