@@ -104,7 +104,7 @@ instance checks independently, including after a restart.
 
 Each socket keeps its own JWT in memory. It rechecks after 20 seconds,
 even while idle or reading an incomplete frame. A request has at most
-two seconds and no retry. Chat measures the 30-second freshness limit
+two seconds to return. Chat measures the 30-second freshness limit
 from the start of the last successful request using a monotonic clock.
 Late replies cannot extend the window or move the original JWT expiry.
 A routine refresh or password reauthentication can leave the old JWT
@@ -112,15 +112,19 @@ usable until expiry while its family remains active.
 
 The handler checks access before dispatching client events, returning
 responses and delivering each queued message. It pauses these operations
-during a recheck. Denial or failure closes that socket and discards its
-mailbox. An already committed message stays committed. Other sessions
+during a recheck. When Auth is unavailable, Chat discards the mailbox,
+returns an error with code `chat.access_unavailable` for client commands
+and retries the check after one second. A fresh 204 restores delivery on
+the same socket without replaying missed events. Denial and JWT expiry
+remain terminal. An already committed message stays committed. Retry a
+send with the same client message ID to avoid duplicates. Other sessions
 of the same user have independent checks.
 
 | Condition | Handshake | Open socket | Client action |
 | --- | --- | --- | --- |
 | JWT expired | 401 | 1008 | Refresh if allowed and reconnect |
 | Auth denied access | 401 | 4401 | Stop retrying this token |
-| Status unavailable | 503 | 1011 | Back off and reconnect for a fresh check |
+| Status unavailable | 503 | Suspended | Back off and retry the command on the same socket |
 
 Old Chat instances validate JWTs offline until expiry (normally up to
 900 seconds). The 30-second limit requires upgrading every Chat instance.

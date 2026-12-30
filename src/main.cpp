@@ -17,9 +17,7 @@
 #include <userver/storages/redis/component.hpp>
 #include <userver/storages/secdist/component.hpp>
 #include <userver/storages/secdist/provider_component.hpp>
-#if SMIRKLY_CHAT_ENABLE_TESTSUITE
 #include <userver/testsuite/testsuite_support.hpp>
-#endif
 #include <userver/utils/daemon_run.hpp>
 
 int main(int argc, char* argv[]) {
@@ -36,8 +34,8 @@ int main(int argc, char* argv[]) {
           .Append<userver::components::HttpClient>()
           .Append<userver::server::handlers::Ping>()
           .Append<userver::server::handlers::ServerMonitor>()
-#if SMIRKLY_CHAT_ENABLE_TESTSUITE
           .Append<userver::components::TestsuiteSupport>()
+#if SMIRKLY_CHAT_ENABLE_TESTSUITE
           .Append<userver::server::handlers::TestsControl>()
 #endif
           .Append<smirkly::chat::platform::auth::JwksVerifierComponent>()

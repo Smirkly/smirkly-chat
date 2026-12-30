@@ -31,6 +31,7 @@ class ChatAccess final {
   std::string authorization_;
   userver::engine::Deadline token_deadline_;
   std::optional<Clock::time_point> confirmed_at_;
+  Clock::time_point retry_after_{};
 };
 
 }  // namespace smirkly::chat::platform::auth
