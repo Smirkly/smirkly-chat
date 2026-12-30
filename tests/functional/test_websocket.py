@@ -623,6 +623,7 @@ async def test_access_cutoff(
     waiting = access_token(user_id, str(uuid.uuid4()), exp=expires)
     unavailable = access_token(user_id, str(uuid.uuid4()), exp=expires)
     allowed = access_token(user_id, str(uuid.uuid4()), exp=expires)
+    expiring = access_token(user_id, str(uuid.uuid4()), exp=int(time.time()) + 27)
     conversation_id = _create_conversation(pgsql, user_id)
 
     def connect(jwt):
@@ -636,10 +637,11 @@ async def test_access_cutoff(
         connect(waiting) as stalled,
         connect(token) as revoked,
         connect(unavailable) as offline,
+        connect(expiring) as short_lived,
         connect(allowed) as active,
         connect(allowed) as sender,
     ):
-        for connection in (stalled, revoked, offline, active, sender):
+        for connection in (stalled, revoked, offline, short_lived, active, sender):
             assert json.loads(await connection.recv())["type"] == "system.connected"
 
         checking = asyncio.Event()
@@ -652,6 +654,7 @@ async def test_access_cutoff(
 
         auth_status[token] = 401
         auth_status[unavailable] = 503
+        auth_status[expiring] = 503
         auth_status[waiting] = late_success
         try:
             async with asyncio.timeout(30):
@@ -669,21 +672,55 @@ async def test_access_cutoff(
                     client_message_id=str(uuid.uuid4()),
                     text="Only authorized devices should receive this.",
                 )
-                await asyncio.gather(
-                    revoked.wait_closed(),
-                    offline.wait_closed(),
-                    stalled.wait_closed(),
-                )
+                await revoked.wait_closed()
+                pending = json.loads(await stalled.recv())
+                assert pending["payload"]["code"] == "chat.access_unavailable"
+                assert pending["request_id"] == "pending"
+                await short_lived.wait_closed()
+                assert short_lived.close_code == 1008
         finally:
             release.set()
 
         assert revoked.close_code == 4401
-        assert offline.close_code == stalled.close_code == 1011
         event = json.loads(await asyncio.wait_for(active.recv(), timeout=2))
         assert event["type"] == "message.new"
         assert event["payload"] == created["payload"]
-        with pytest.raises(websockets.exceptions.ConnectionClosedError):
-            await stalled.recv()
+        async with asyncio.timeout(8):
+            rejected = await _send_message(
+                offline,
+                request_id="offline",
+                conversation_id=conversation_id,
+                client_message_id=str(uuid.uuid4()),
+                text="Must never be delivered",
+            )
+            assert rejected["payload"]["code"] == "chat.access_unavailable"
+            assert rejected["request_id"] == "offline"
+            auth_status[unavailable] = 204
+
+            # Neither a timed-out check nor a 503 needs a new handshake.
+            for connection in (stalled, offline):
+                while True:
+                    await connection.send(
+                        json.dumps({"type": "ping", "request_id": "retry", "payload": {}})
+                    )
+                    reply = json.loads(await connection.recv())
+                    if reply["type"] == "pong":
+                        break
+                    assert reply["payload"]["code"] == "chat.access_unavailable"
+                    await asyncio.sleep(0.1)
+
+            recovered = await _send_message(
+                offline,
+                request_id="recovered",
+                conversation_id=conversation_id,
+                client_message_id=str(uuid.uuid4()),
+                text="Back online",
+            )
+            assert recovered["type"] == "message.created"
+            for connection in (stalled, active, sender):
+                event = json.loads(await connection.recv())
+                assert event["type"] == "message.new"
+                assert event["payload"] == recovered["payload"]
 
         with pytest.raises(websockets.exceptions.InvalidStatusCode) as error:
             async with connect(token):
