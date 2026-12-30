@@ -9,6 +9,7 @@
 #include <boost/uuid/uuid_io.hpp>
 #include <userver/clients/http/component.hpp>
 #include <userver/components/component_context.hpp>
+#include <userver/components/statistics_storage.hpp>
 #include <userver/engine/deadline.hpp>
 #include <userver/engine/future_status.hpp>
 #include <userver/engine/task/cancel.hpp>
@@ -74,6 +75,8 @@ ChatWebsocketHandler::ChatWebsocketHandler(
     : WebsocketHandlerBase(config, context),
       http_client_(context.FindComponent<userver::components::HttpClient>()
                        .GetHttpClient()),
+      metrics_(context.FindComponent<userver::components::StatisticsStorage>()
+                   .GetMetricsStorage()),
       access_url_(config["access-url"].As<std::string>()),
       verifier_(context.FindComponent<platform::auth::JwksVerifierComponent>()),
       dispatcher_(context.FindComponent<components::ChatApplicationComponent>()
@@ -109,8 +112,8 @@ bool ChatWebsocketHandler::HandleHandshake(
   }
 
   try {
-    ChatAccess access{verifier_.Verify(*token),
-                      "Bearer " + std::string(*token)};
+    ChatAccess access{verifier_.Verify(*token), "Bearer " + std::string(*token),
+                      metrics_};
     const auto status = access.Check(http_client_, access_url_);
     if (status == ChatAccess::Status::kUnavailable) {
       response.SetStatus(

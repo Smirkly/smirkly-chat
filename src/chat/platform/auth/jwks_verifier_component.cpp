@@ -16,15 +16,23 @@
 #include <userver/clients/http/component.hpp>
 #include <userver/components/component_config.hpp>
 #include <userver/components/component_context.hpp>
+#include <userver/components/statistics_storage.hpp>
 #include <userver/engine/mutex.hpp>
 #include <userver/formats/json.hpp>
 #include <userver/utils/boost_uuid4.hpp>
+#include <userver/utils/statistics/metric_tag.hpp>
+#include <userver/utils/statistics/rate_counter.hpp>
 #include <userver/yaml_config/merge_schemas.hpp>
 #include <utility>
 #include <vector>
 
 namespace smirkly::chat::platform::auth {
 namespace {
+
+using Counter = userver::utils::statistics::MetricTag<
+    userver::utils::statistics::RateCounter>;
+const Counter kJwksRefreshes{"chat.auth.jwks-refreshes.total"};
+const Counter kJwksRefreshErrors{"chat.auth.jwks-refresh-errors.total"};
 
 using EvpPkeyPtr = std::shared_ptr<EVP_PKEY>;
 
@@ -164,11 +172,16 @@ class JwksVerifierComponent::Impl final {
        const userver::components::ComponentContext& context)
       : http_client_(context.FindComponent<userver::components::HttpClient>()
                          .GetHttpClient()),
+        metrics_(context.FindComponent<userver::components::StatisticsStorage>()
+                     .GetMetricsStorage()),
         jwks_url_(config["jwks-url"].As<std::string>()),
         issuer_(config["issuer"].As<std::string>()),
         audience_(config["audience"].As<std::string>()),
         cache_ttl_(config["cache-ttl-seconds"].As<int>()),
-        request_timeout_(config["request-timeout-ms"].As<int>()) {}
+        request_timeout_(config["request-timeout-ms"].As<int>()) {
+    (void)metrics_->GetMetric(kJwksRefreshes);
+    (void)metrics_->GetMetric(kJwksRefreshErrors);
+  }
 
   AccessTokenClaims Verify(std::string_view token) const {
     try {
@@ -237,6 +250,7 @@ class JwksVerifierComponent::Impl final {
   }
 
   void RefreshKeys() const {
+    ++metrics_->GetMetric(kJwksRefreshes);
     try {
       const auto response = http_client_.CreateRequest()
                                 .get(jwks_url_)
@@ -253,7 +267,11 @@ class JwksVerifierComponent::Impl final {
             jwk["alg"].As<std::string>() != "RS256") {
           continue;
         }
-        refreshed.emplace(jwk["kid"].As<std::string>(),
+        auto kid = jwk["kid"].As<std::string>();
+        if (kid.empty() || refreshed.contains(kid)) {
+          throw JwksUnavailable("ambiguous JWKS key id");
+        }
+        refreshed.emplace(std::move(kid),
                           BuildRsaPublicKey(jwk["n"].As<std::string>(),
                                             jwk["e"].As<std::string>()));
       }
@@ -263,15 +281,14 @@ class JwksVerifierComponent::Impl final {
 
       keys_ = std::move(refreshed);
       expires_at_ = std::chrono::steady_clock::now() + cache_ttl_;
-    } catch (const JwksUnavailable&) {
-      throw;
-    } catch (const std::exception& error) {
-      throw JwksUnavailable(std::string{"failed to refresh JWKS: "} +
-                            error.what());
+    } catch (const std::exception&) {
+      ++metrics_->GetMetric(kJwksRefreshErrors);
+      throw JwksUnavailable("failed to refresh JWKS");
     }
   }
 
   userver::clients::http::Client& http_client_;
+  userver::utils::statistics::MetricsStoragePtr metrics_;
   std::string jwks_url_;
   std::string issuer_;
   std::string audience_;
