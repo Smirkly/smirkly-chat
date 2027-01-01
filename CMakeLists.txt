@@ -61,6 +61,7 @@ set(SMIRKLY_CHAT_SOURCES
         src/chat/infra/postgres/postgres_message_repository.cpp
         src/chat/infra/postgres/transactions/pg_transaction.cpp
         src/chat/infra/postgres/transactions/pg_transaction_manager.cpp
+        src/chat/platform/auth/chat_access.cpp
         src/chat/platform/auth/jwks_verifier_component.cpp
 )
 

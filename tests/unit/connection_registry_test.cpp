@@ -38,8 +38,7 @@ TEST(ConnectionRegistryTest, PublishesToEveryDeviceExceptOrigin) {
   auto first_device = registry.Register("user-b", "b-1");
   auto second_device = registry.Register("user-b", "b-2");
 
-  EXPECT_EQ(registry.Publish({"user-a", "user-b"}, "a-1", "message.new"),
-            2U);
+  EXPECT_EQ(registry.Publish({"user-a", "user-b"}, "a-1", "message.new"), 2U);
 
   std::string event;
   EXPECT_FALSE(sender->TryPop(event));

@@ -155,7 +155,7 @@ async def test_message_send_delivers_to_other_member_connections(
 ):
     _, _, jwks = jwt_keypair
 
-    @mockserver.json_handler("/auth/v0/.well-known/jwks.json")
+    @mockserver.json_handler("/.well-known/jwks.json")
     def jwks_handler(_request):
         return jwks
 
@@ -588,3 +588,180 @@ async def test_rejects_expired_token(
         ):
             pass
     assert error.value.status_code == 401
+
+
+async def test_rejects_revoked_access(
+    websocket_client, authenticated_identity, auth_status
+):
+    token, _, _ = authenticated_identity
+    auth_status[token] = 401
+
+    with pytest.raises(websockets.exceptions.InvalidStatusCode) as error:
+        async with websocket_client.get(
+            "chat/v0/ws",
+            extra_headers={
+                "Authorization": f"Bearer {token}",
+                "Cookie": "refresh=must-not-be-forwarded",
+            },
+        ):
+            pass
+    assert error.value.status_code == 401
+    assert error.value.headers["WWW-Authenticate"] == 'Bearer error="invalid_token"'
+
+
+async def test_access_cutoff(
+    websocket_client,
+    authenticated_identity,
+    access_token,
+    auth_status,
+    pgsql,
+    mockserver,
+):
+    """Apply the 30s cutoff per session even when the recipient is idle."""
+    token, user_id, _ = authenticated_identity
+    expires = int(time.time()) + 300
+    waiting = access_token(user_id, str(uuid.uuid4()), exp=expires)
+    unavailable = access_token(user_id, str(uuid.uuid4()), exp=expires)
+    allowed = access_token(user_id, str(uuid.uuid4()), exp=expires)
+    expiring = access_token(user_id, str(uuid.uuid4()), exp=int(time.time()) + 27)
+    conversation_id = _create_conversation(pgsql, user_id)
+
+    def connect(jwt):
+        return websocket_client.get(
+            "chat/v0/ws",
+            extra_headers={"Authorization": f"Bearer {jwt}"},
+            ping_interval=None,
+        )
+
+    async with (
+        connect(waiting) as stalled,
+        connect(token) as revoked,
+        connect(unavailable) as offline,
+        connect(expiring) as short_lived,
+        connect(allowed) as active,
+        connect(allowed) as sender,
+    ):
+        for connection in (stalled, revoked, offline, short_lived, active, sender):
+            assert json.loads(await connection.recv())["type"] == "system.connected"
+
+        checking = asyncio.Event()
+        release = asyncio.Event()
+
+        async def late_success():
+            checking.set()
+            # userver testsuite can raise the HTTP timeout to 10 seconds.
+            # Return after the real 2s deadline, within the 30s cutoff.
+            try:
+                await asyncio.wait_for(release.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                pass
+            return mockserver.make_response(status=204)
+
+        auth_status[token] = 401
+        auth_status[unavailable] = 503
+        auth_status[expiring] = 503
+        auth_status[waiting] = late_success
+        try:
+            async with asyncio.timeout(30):
+                await checking.wait()
+                # Both directions have traffic while this check is unresolved.
+                await stalled.send(
+                    json.dumps(
+                        {"type": "ping", "request_id": "pending", "payload": {}}
+                    )
+                )
+                created = await _send_message(
+                    sender,
+                    request_id="during-recheck",
+                    conversation_id=conversation_id,
+                    client_message_id=str(uuid.uuid4()),
+                    text="Only authorized devices should receive this.",
+                )
+                await revoked.wait_closed()
+                pending = json.loads(await stalled.recv())
+                assert pending["payload"]["code"] == "chat.access_unavailable"
+                assert pending["request_id"] == "pending"
+                await short_lived.wait_closed()
+                assert short_lived.close_code == 1008
+        finally:
+            release.set()
+
+        assert revoked.close_code == 4401
+        event = json.loads(await asyncio.wait_for(active.recv(), timeout=2))
+        assert event["type"] == "message.new"
+        assert event["payload"] == created["payload"]
+        async with asyncio.timeout(8):
+            rejected = await _send_message(
+                offline,
+                request_id="offline",
+                conversation_id=conversation_id,
+                client_message_id=str(uuid.uuid4()),
+                text="Must never be delivered",
+            )
+            assert rejected["payload"]["code"] == "chat.access_unavailable"
+            assert rejected["request_id"] == "offline"
+            auth_status[unavailable] = 204
+
+            # Neither a timed-out check nor a 503 needs a new handshake.
+            for connection in (stalled, offline):
+                while True:
+                    await connection.send(
+                        json.dumps({"type": "ping", "request_id": "retry", "payload": {}})
+                    )
+                    reply = json.loads(await connection.recv())
+                    if reply["type"] == "pong":
+                        break
+                    assert reply["payload"]["code"] == "chat.access_unavailable"
+                    await asyncio.sleep(0.1)
+
+            recovered = await _send_message(
+                offline,
+                request_id="recovered",
+                conversation_id=conversation_id,
+                client_message_id=str(uuid.uuid4()),
+                text="Back online",
+            )
+            assert recovered["type"] == "message.created"
+            for connection in (stalled, active, sender):
+                event = json.loads(await connection.recv())
+                assert event["type"] == "message.new"
+                assert event["payload"] == recovered["payload"]
+
+        with pytest.raises(websockets.exceptions.InvalidStatusCode) as error:
+            async with connect(token):
+                pass
+        assert error.value.status_code == 401
+
+
+@pytest.mark.parametrize("reply", [200, 307, 503])
+async def test_handshake_requires_positive_auth_status(
+    websocket_client,
+    authenticated_identity,
+    auth_status,
+    mockserver,
+    mockserver_info,
+    reply,
+):
+    token, _, _ = authenticated_identity
+    redirected = False
+
+    @mockserver.handler("/redirect-target")
+    def redirect_target(_request):
+        nonlocal redirected
+        redirected = True
+        return mockserver.make_response(status=204)
+
+    async def unexpected_response():
+        return mockserver.make_response(
+            status=reply,
+            headers={"Location": mockserver_info.url("/redirect-target")},
+        )
+
+    auth_status[token] = unexpected_response
+    with pytest.raises(websockets.exceptions.InvalidStatusCode) as error:
+        async with websocket_client.get(
+            "chat/v0/ws", extra_headers={"Authorization": f"Bearer {token}"}
+        ):
+            pass
+    assert error.value.status_code == 503
+    assert not redirected

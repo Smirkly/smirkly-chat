@@ -16,10 +16,9 @@ class WebsocketDispatcher final {
       application::usecases::SendMessageUseCase& send_message,
       application::delivery::ConnectionRegistry& connection_registry);
 
-  [[nodiscard]] std::string Dispatch(
-      const protocol::ClientEnvelope& envelope,
-      const domain::UserId& authenticated_user,
-      std::string_view connection_id) const;
+  [[nodiscard]] std::string Dispatch(const protocol::ClientEnvelope& envelope,
+                                     const domain::UserId& authenticated_user,
+                                     std::string_view connection_id) const;
 
  private:
   application::usecases::SendMessageUseCase& send_message_;
