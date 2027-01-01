@@ -3,6 +3,11 @@
 #include <algorithm>
 #include <exception>
 #include <utility>
+#include <vector>
+
+#include <userver/utils/statistics/histogram.hpp>
+#include <userver/utils/statistics/metric_tag.hpp>
+#include <userver/utils/statistics/metrics_storage.hpp>
 
 namespace smirkly::chat::platform::auth {
 namespace {
@@ -11,10 +16,16 @@ constexpr auto kRecheckAfter = 20s;
 constexpr auto kMaxAge = 30s;
 constexpr auto kRequestTimeout = 2s;
 constexpr auto kRetryDelay = 1s;
+const userver::utils::statistics::MetricTag<
+    userver::utils::statistics::Histogram>
+    kRevocationUpperBound{"chat.auth.revocation-upper-bound-seconds",
+                          std::vector<double>{1, 5, 10, 15, 20, 22, 25, 30}};
 }  // namespace
 
-ChatAccess::ChatAccess(AccessTokenClaims claims, std::string authorization)
-    : claims_(std::move(claims)),
+ChatAccess::ChatAccess(AccessTokenClaims claims, std::string authorization,
+                       userver::utils::statistics::MetricsStoragePtr metrics)
+    : metrics_(std::move(metrics)),
+      claims_(std::move(claims)),
       authorization_(std::move(authorization)),
       token_deadline_(
           userver::engine::Deadline::FromTimePoint(claims_.expires_at)) {}
@@ -64,6 +75,14 @@ ChatAccess::Status ChatAccess::Check(userver::clients::http::Client& client,
         confirmed_at_ = started;
         return Status::kAllowed;
       case userver::http::StatusCode::kUnauthorized:
+        // A revocation happened after the last positive check started.
+        // Initial denials and suspended sockets had no active grant.
+        if (confirmed_at_) {
+          metrics_->GetMetric(kRevocationUpperBound)
+              .Account(
+                  std::chrono::duration<double>(Clock::now() - *confirmed_at_)
+                      .count());
+        }
         return Status::kDenied;
       default:
         return suspend();

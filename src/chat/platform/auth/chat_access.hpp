@@ -6,6 +6,7 @@
 
 #include <userver/clients/http/client.hpp>
 #include <userver/engine/deadline.hpp>
+#include <userver/utils/statistics/metrics_storage_fwd.hpp>
 
 #include <chat/platform/auth/access_token.hpp>
 
@@ -16,7 +17,8 @@ class ChatAccess final {
  public:
   enum class Status { kAllowed, kExpired, kDenied, kUnavailable };
 
-  ChatAccess(AccessTokenClaims claims, std::string authorization);
+  ChatAccess(AccessTokenClaims claims, std::string authorization,
+             userver::utils::statistics::MetricsStoragePtr metrics);
 
   [[nodiscard]] Status Check(userver::clients::http::Client& client,
                              const std::string& url);
@@ -27,6 +29,7 @@ class ChatAccess final {
 
   [[nodiscard]] bool Expired() const;
 
+  userver::utils::statistics::MetricsStoragePtr metrics_;
   AccessTokenClaims claims_;
   std::string authorization_;
   userver::engine::Deadline token_deadline_;

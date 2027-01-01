@@ -5,6 +5,7 @@
 
 #include <userver/clients/http/client.hpp>
 #include <userver/server/handlers/websocket_handler.hpp>
+#include <userver/utils/statistics/metrics_storage_fwd.hpp>
 
 #include <chat/api/v0/websocket/websocket_dispatcher.hpp>
 #include <chat/application/delivery/connection_registry.hpp>
@@ -31,6 +32,7 @@ class ChatWebsocketHandler final
 
  private:
   userver::clients::http::Client& http_client_;
+  userver::utils::statistics::MetricsStoragePtr metrics_;
   const std::string access_url_;
   const platform::auth::JwksVerifierComponent& verifier_;
   websocket::WebsocketDispatcher dispatcher_;
